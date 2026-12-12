@@ -2,7 +2,7 @@
 
 An AI-powered data analyst that lets you upload one or more CSV files and explore them through natural-language conversation. It answers questions, generates SQL, creates charts, detects anomalies and explains its reasoning, using an LLM that is grounded in real query results rather than guesses.
 
-**Live app:** https://your-app-name.streamlit.app
+**Live app:** https://ai-data-analyst-prtyp.streamlit.app
 
 ## Features
 

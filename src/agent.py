@@ -11,7 +11,7 @@ load_dotenv()
 log = get_logger("agent")
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-DEFAULT_MODEL = "gemini-3.6-flash" 
+DEFAULT_MODEL = "gemini-3.6-flash"   # gemini-2.0-flash was shut down on 1 June 2026
 MAX_HISTORY = 40
 SYSTEM_PROMPT = """You are an expert data analyst.
 Rules:
@@ -22,6 +22,9 @@ Rules:
 - Finish every answer with: (1) the direct answer, (2) a short business insight,
   (3) a 'Reasoning' section explaining how you got there.
 - When flagging anomalies, explain why each was flagged.
+- If the question needs a table or column that does not exist, do not keep guessing.
+  After at most two attempts, tell the user exactly what is missing and list the
+  available tables and columns.
 
 The user's data:
 """
@@ -88,6 +91,7 @@ def _message_to_dict(msg) -> dict:
         entry["tool_calls"] = calls
     return entry
 
+
 class Agent:
     def __init__(self, client=None, model: str = None, max_steps: int = 6):
         self.model = model or os.getenv("LLM_MODEL", DEFAULT_MODEL)
@@ -103,15 +107,15 @@ class Agent:
         from openai import OpenAI
         return OpenAI(api_key=key, base_url=os.getenv("LLM_BASE_URL", DEFAULT_BASE_URL))
 
-    def _complete(self, messages: list):
+    def _complete(self, messages: list, force_text: bool = False):
+        extra = {"tool_choice": "none"} if force_text else {}
         for attempt in range(3):
             try:
                 return self.client.chat.completions.create(
-                    model=self.model, messages=messages, tools=TOOL_SPECS)
+                    model=self.model, messages=messages, tools=TOOL_SPECS, **extra)
             except Exception as e:
                 status = getattr(e, "status_code", None)
                 log.warning("LLM call failed (attempt %d/3, status=%s): %s", attempt + 1, status, e)
-                # Client errors (bad key/model/request) will not fix themselves: do not retry.
                 if status in (400, 401, 403, 404) or attempt == 2:
                     raise RuntimeError(_friendly_error(e)) from e
                 time.sleep(2 * (attempt + 1))
@@ -143,6 +147,18 @@ class Agent:
                     tool_msg["name"] = tc.function.name
                 history.append(tool_msg)
 
-        log.warning("gave up after %d steps", self.max_steps)
+        log.warning("tool budget used up after %d steps; asking for a final answer", self.max_steps)
+        wrap_up = {"role": "user", "content": (
+            "You have used all available tool calls. Using only the results above, answer now. "
+            "If the data needed is missing (for example a column or table does not exist), say "
+            "exactly what is missing and which tables and columns are available.")}
+        try:
+            final = self._complete([system] + _trim(history) + [wrap_up], force_text=True)
+            text = final.choices[0].message.content
+            if text:
+                history.append({"role": "assistant", "content": text})
+                return AgentResult(text, steps, toolbox.figs)
+        except Exception as e:
+            log.warning("final wrap-up call failed: %s", e)
         return AgentResult("Sorry, I couldn't finish this analysis. Try rephrasing or "
                            "asking a more specific question.", steps, toolbox.figs)

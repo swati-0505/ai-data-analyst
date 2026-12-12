@@ -1,3 +1,4 @@
+"""Agent loop tested with a fake LLM client (no API key or network needed)."""
 import json
 from types import SimpleNamespace as NS
 import pandas as pd
@@ -36,7 +37,6 @@ def test_tool_call_then_final_answer():
     roles = [m["role"] for m in history]
     assert roles == ["user", "assistant", "tool", "assistant"]
 
-
 def test_conversation_context_is_sent_on_follow_up():
     client = FakeClient([reply(content="First answer"), reply(content="Second answer")])
     agent, history = Agent(client=client), []
@@ -45,13 +45,11 @@ def test_conversation_context_is_sent_on_follow_up():
     sent = [m.get("content") for m in client.calls[1]["messages"]]
     assert "Question one" in sent and "First answer" in sent and "And now?" in sent
 
-
 def test_schema_is_in_system_prompt_but_not_full_data():
     client = FakeClient([reply(content="ok")])
     Agent(client=client).ask("hi", TABLES, [])
     system = client.calls[0]["messages"][0]["content"]
     assert "Table `t`" in system
-
 
 def test_tool_error_is_fed_back_not_raised():
     client = FakeClient([
@@ -62,13 +60,11 @@ def test_tool_error_is_fed_back_not_raised():
     assert "Unknown table" in result.steps[0][2]
     assert result.text.startswith("Sorry")
 
-
 def test_step_limit_stops_runaway_loops():
     client = FakeClient([])          # always asks for another tool call
     result = Agent(client=client, max_steps=2).ask("q", TABLES, [])
     assert "couldn't finish" in result.text
-    assert len(client.calls) == 2
-
+    assert len(client.calls) == 3          # 2 tool steps + 1 wrap-up attempt
 
 class BrokenClient:
     def __init__(self, status):
@@ -82,7 +78,6 @@ class BrokenClient:
         err.status_code = self.status
         raise err
 
-
 def test_client_error_is_not_retried_and_gives_hint():
     client = BrokenClient(400)
     try:
@@ -91,7 +86,6 @@ def test_client_error_is_not_retried_and_gives_hint():
     except RuntimeError as e:
         assert "HTTP 400" in str(e) and ".env" in str(e)
     assert client.calls == 1
-
 
 def test_tool_message_carries_name_for_gemini():
     client = FakeClient([
@@ -120,3 +114,12 @@ def test_thought_signature_read_from_pydantic_model_extra():
     Agent(client=client).ask("q", TABLES, [])
     assistant = [m for m in client.calls[1]["messages"] if m["role"] == "assistant"][0]
     assert assistant["tool_calls"][0]["extra_content"]["google"]["thought_signature"] == "SIG9"
+
+def test_wrap_up_answer_when_tool_budget_runs_out():
+    loop = reply(tool_calls=[tool_call("x", "data_quality", {"table": "t"})])
+    client = FakeClient([loop, loop, reply(content="The column 'revenue' does not exist.")])
+    history = []
+    result = Agent(client=client, max_steps=2).ask("revenue by region?", TABLES, history)
+    assert result.text == "The column 'revenue' does not exist."
+    assert client.calls[-1]["tool_choice"] == "none"
+    assert history[-1]["role"] == "assistant"
